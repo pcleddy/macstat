@@ -233,10 +233,13 @@ impl eframe::App for MonitorApp {
                     let buckets = self.buckets();
                     let total_height = CHART_PANEL_HEIGHT * 2.0 + 5.0;
                     ui.horizontal(|ui| {
-                        let memory_width = 90.0;
-                        let charts_width =
-                            (ui.available_width() - memory_width - ui.spacing().item_spacing.x)
-                                .max(400.0);
+                        let memory_width = 66.0;
+                        let swap_width = 58.0;
+                        let charts_width = (ui.available_width()
+                            - memory_width
+                            - swap_width
+                            - ui.spacing().item_spacing.x * 2.0)
+                            .max(400.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(charts_width, total_height),
                             Layout::top_down(Align::Min),
@@ -257,6 +260,13 @@ impl eframe::App for MonitorApp {
                             Layout::top_down(Align::Min),
                             |ui| {
                                 memory_panel(ui, &latest, total_height);
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(swap_width, total_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                swap_panel(ui, &latest, total_height);
                             },
                         );
                     });
@@ -441,34 +451,79 @@ fn memory_panel(ui: &mut egui::Ui, metrics: &DisplayMetrics, height: f32) {
             ];
 
             ui.add_space(3.0);
-            ui.horizontal(|ui| {
+            ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 let bar_height = (height - 78.0).max(220.0);
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, bar_height), Sense::hover());
-                let mut bottom = rect.bottom();
-                for (_, bytes, color) in segments {
-                    let segment_height = rect.height() * (bytes / total) as f32;
-                    let segment = egui::Rect::from_min_max(
-                        egui::pos2(rect.left(), (bottom - segment_height).max(rect.top())),
-                        egui::pos2(rect.right(), bottom),
-                    );
-                    ui.painter()
-                        .rect_filled(segment, CornerRadius::same(2), color);
-                    bottom -= segment_height;
-                }
-                ui.vertical(|ui| {
-                    for (name, bytes, color) in segments {
-                        ui.label(RichText::new(name).size(9.0).color(Color32::from_gray(135)));
-                        ui.label(
-                            RichText::new(format_bytes(bytes as u64))
-                                .size(12.0)
-                                .strong()
-                                .color(color),
-                        );
-                        ui.add_space(5.0);
-                    }
-                });
+                segmented_bar(ui, "memory", 34.0, bar_height, total, &segments);
             });
         });
+}
+
+fn swap_panel(ui: &mut egui::Ui, metrics: &DisplayMetrics, height: f32) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(23, 28, 37))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(38, 45, 58)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(6.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(height - 12.0);
+            ui.label(RichText::new("Swap").size(14.0).strong());
+            ui.label(
+                RichText::new("current")
+                    .size(9.0)
+                    .color(Color32::from_gray(135)),
+            );
+
+            let used = metrics.swap_used_bytes as f64;
+            let reported_total = (metrics.swap_total_bytes as f64).max(used);
+            let total = reported_total.max(1.0);
+            let free = (reported_total - used).max(0.0);
+            let segments = [("Used", used, CYAN), ("Free", free, GRAY)];
+
+            ui.add_space(3.0);
+            ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                let bar_height = (height - 78.0).max(220.0);
+                segmented_bar(ui, "swap", 30.0, bar_height, total, &segments);
+            });
+        });
+}
+
+fn segmented_bar(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    width: f32,
+    height: f32,
+    total: f64,
+    segments: &[(&str, f64, Color32)],
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(34, 41, 53));
+
+    let mut bottom = rect.bottom();
+    for (name, bytes, color) in segments {
+        let segment_height = rect.height() * (*bytes / total) as f32;
+        if segment_height <= 0.0 {
+            continue;
+        }
+        let segment = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), (bottom - segment_height).max(rect.top())),
+            egui::pos2(rect.right(), bottom),
+        );
+        ui.painter()
+            .rect_filled(segment, CornerRadius::same(2), *color);
+        ui.interact(
+            segment,
+            ui.make_persistent_id((id_salt, *name)),
+            Sense::hover(),
+        )
+        .on_hover_ui(|ui| {
+            ui.label(RichText::new(*name).strong().color(*color));
+            ui.label(format_bytes(*bytes as u64));
+            ui.label(format!("{:.1}%", *bytes / total * 100.0));
+        });
+        bottom -= segment_height;
+    }
 }
 
 fn load_chart(ui: &mut egui::Ui, app: &MonitorApp) {

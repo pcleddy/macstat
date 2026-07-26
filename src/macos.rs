@@ -188,6 +188,7 @@ pub struct MemorySnapshot {
     pub pageins: u64,
     pub pageouts: u64,
     pub swap_used_bytes: u64,
+    pub swap_total_bytes: u64,
     pub load_average: [f64; 3],
     pub runnable_processes: u64,
     pub blocked_threads: u64,
@@ -220,6 +221,7 @@ pub fn capture() -> Result<MemorySnapshot, CollectionError> {
     let disk = read_disk_counters()?;
     let network = read_network_counters()?;
     let (runnable_threads, blocked_threads) = read_scheduler_counts()?;
+    let swap = read_swap_usage()?;
 
     Ok(MemorySnapshot {
         captured_at,
@@ -230,7 +232,8 @@ pub fn capture() -> Result<MemorySnapshot, CollectionError> {
         compressed_pages: stats.compressor_page_count.into(),
         pageins: stats.pageins,
         pageouts: stats.pageouts,
-        swap_used_bytes: read_swap_usage()?.used,
+        swap_used_bytes: swap.used,
+        swap_total_bytes: swap.total,
         load_average: read_load_average()?,
         runnable_processes: runnable_threads,
         blocked_threads,
