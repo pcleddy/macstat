@@ -59,9 +59,9 @@ The generated app is local and unsigned; signing and notarization can be added
 later for distribution to other Macs.
 
 The GUI samples every three seconds by default and keeps the most recent five
-minutes in memory. Use the live **1s**, **3s**, or **5s** controls to change the
-interval without restarting, or use **Pause** to freeze the displayed history.
-No administrator privileges are required.
+minutes in memory. Use the live **1s**, **3s**, **5s**, **30s**, or **60s**
+controls to change the interval without restarting, or use **Pause** to freeze
+the displayed history. No administrator privileges are required.
 
 To install it system-wide, if that directory exists and is on your `PATH`:
 

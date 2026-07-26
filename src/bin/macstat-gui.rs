@@ -1,7 +1,7 @@
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Vec2,
 };
-use egui_plot::{Bar, BarChart, Legend, Line, Plot};
+use egui_plot::{Bar, BarChart, Corner, Legend, Line, Plot};
 use macstat::format::format_bytes;
 use macstat::macos;
 use macstat::metrics::DisplayMetrics;
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 const HISTORY_SECONDS: f64 = 5.0 * 60.0;
 const DEFAULT_SAMPLE_INTERVAL_SECONDS: u64 = 3;
-const SAMPLE_INTERVAL_OPTIONS: [u64; 3] = [1, 3, 5];
+const SAMPLE_INTERVAL_OPTIONS: [u64; 5] = [1, 3, 5, 30, 60];
+const CHART_HEIGHT: f32 = 154.0;
+const CHART_PANEL_HEIGHT: f32 = 188.0;
 const MIB: f64 = 1024.0 * 1024.0;
 
 const BLUE: Color32 = Color32::from_rgb(74, 144, 226);
@@ -164,18 +166,17 @@ impl eframe::App for MonitorApp {
         egui::Panel::top("header")
             .frame(egui::Frame::new().fill(Color32::from_rgb(19, 23, 31)))
             .show(ui, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("macstat").size(24.0).strong());
-                        ui.label(
-                            RichText::new("Live system dashboard · rolling five minutes")
-                                .color(Color32::from_gray(155)),
-                        );
-                    });
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("macstat").size(18.0).strong());
+                    ui.label(
+                        RichText::new("rolling 5m")
+                            .size(11.0)
+                            .color(Color32::from_gray(145)),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(16.0);
+                        ui.add_space(6.0);
                         if ui
                             .button(if self.paused { "Resume" } else { "Pause" })
                             .clicked()
@@ -206,58 +207,61 @@ impl eframe::App for MonitorApp {
                                 let _ = self.interval_sender.send(seconds);
                             }
                         }
-                        ui.label("Sample");
+                        ui.label("Interval");
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(4.0);
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(4.0);
                 if let Some(error) = &self.last_error {
                     egui::Frame::new()
                         .fill(Color32::from_rgb(68, 31, 35))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(12.0)
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(5.0)
                         .show(ui, |ui| {
                             ui.colored_label(Color32::from_rgb(255, 174, 174), error);
                         });
-                    ui.add_space(10.0);
+                    ui.add_space(4.0);
                 }
 
-                if let Some(latest) = self.latest() {
-                    summary_cards(ui, latest);
-                    ui.add_space(12.0);
-                    memory_bar(ui, latest);
-                    ui.add_space(12.0);
-                    detail_cards(ui, latest);
-                    ui.add_space(12.0);
-                }
-
-                let available = ui.available_width();
-                if available >= 900.0 {
-                    ui.columns(2, |columns| {
-                        load_chart(&mut columns[0], self);
-                        network_chart(&mut columns[1], self);
-                    });
-                    ui.add_space(12.0);
+                if let Some(latest) = self.latest().cloned() {
+                    metrics_strip(ui, &latest);
+                    ui.add_space(5.0);
                     let buckets = self.buckets();
-                    ui.columns(2, |columns| {
-                        disk_chart(&mut columns[0], &buckets);
-                        activity_chart(&mut columns[1], &buckets);
+                    let total_height = CHART_PANEL_HEIGHT * 2.0 + 5.0;
+                    ui.horizontal(|ui| {
+                        let memory_width = 90.0;
+                        let charts_width =
+                            (ui.available_width() - memory_width - ui.spacing().item_spacing.x)
+                                .max(400.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(charts_width, total_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.columns(2, |columns| {
+                                    load_chart(&mut columns[0], self);
+                                    network_chart(&mut columns[1], self);
+                                });
+                                ui.add_space(5.0);
+                                ui.columns(2, |columns| {
+                                    disk_chart(&mut columns[0], &buckets);
+                                    activity_chart(&mut columns[1], &buckets);
+                                });
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(memory_width, total_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                memory_panel(ui, &latest, total_height);
+                            },
+                        );
                     });
-                } else {
-                    load_chart(ui, self);
-                    ui.add_space(12.0);
-                    network_chart(ui, self);
-                    ui.add_space(12.0);
-                    let buckets = self.buckets();
-                    disk_chart(ui, &buckets);
-                    ui.add_space(12.0);
-                    activity_chart(ui, &buckets);
                 }
-                ui.add_space(16.0);
+                ui.add_space(4.0);
             });
         });
     }
@@ -320,157 +324,163 @@ fn configure_style(context: &egui::Context) {
     visuals.faint_bg_color = Color32::from_rgb(26, 32, 42);
     visuals.extreme_bg_color = Color32::from_rgb(10, 13, 18);
     visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(25, 30, 39);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
     context.set_visuals(visuals);
 
     let mut style = (*context.global_style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.item_spacing = Vec2::new(4.0, 4.0);
     style
         .text_styles
         .insert(egui::TextStyle::Heading, FontId::proportional(18.0));
     context.set_global_style(style);
 }
 
-fn summary_cards(ui: &mut egui::Ui, metrics: &DisplayMetrics) {
-    ui.columns(5, |columns| {
-        summary_card(
-            &mut columns[0],
-            "LOAD · 1M",
-            &format!("{:.2}", metrics.load_average[0]),
-            BLUE,
-        );
-        summary_card(
-            &mut columns[1],
-            "RUNNABLE",
-            &metrics.runnable_processes.to_string(),
-            GREEN,
-        );
-        summary_card(
-            &mut columns[2],
-            "MEMORY USED",
-            &format_bytes(metrics.used_bytes),
-            PURPLE,
-        );
-        summary_card(
-            &mut columns[3],
-            "DISK R / W",
-            &format!(
-                "{} / {}",
-                format_bytes(metrics.disk_read_bytes_per_second),
-                format_bytes(metrics.disk_write_bytes_per_second)
-            ),
-            ORANGE,
-        );
-        summary_card(
-            &mut columns[4],
-            "NET DOWN / UP",
-            &format!(
-                "{} / {}",
-                format_bytes(metrics.network_receive_bytes_per_second),
-                format_bytes(metrics.network_send_bytes_per_second)
-            ),
-            CYAN,
-        );
-    });
-}
-
-fn summary_card(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+fn metrics_strip(ui: &mut egui::Ui, metrics: &DisplayMetrics) {
     egui::Frame::new()
         .fill(Color32::from_rgb(23, 28, 37))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(12.0)
+        .stroke(Stroke::new(1.0, Color32::from_rgb(38, 45, 58)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(5.0)
         .show(ui, |ui| {
-            ui.set_min_height(58.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("metrics_strip")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        strip_metric(ui, "LOAD", &format!("{:.2}", metrics.load_average[0]), BLUE);
+                        strip_metric(
+                            ui,
+                            "RUN/BLK",
+                            &format!("{}/{}", metrics.runnable_processes, metrics.blocked_threads),
+                            GREEN,
+                        );
+                        strip_metric(ui, "MEM", &format_bytes(metrics.used_bytes), PURPLE);
+                        strip_metric(
+                            ui,
+                            "DISK R/W",
+                            &format!(
+                                "{}/{}",
+                                format_bytes(metrics.disk_read_bytes_per_second),
+                                format_bytes(metrics.disk_write_bytes_per_second)
+                            ),
+                            ORANGE,
+                        );
+                        strip_metric(
+                            ui,
+                            "NET D/U",
+                            &format!(
+                                "{}/{}",
+                                format_bytes(metrics.network_receive_bytes_per_second),
+                                format_bytes(metrics.network_send_bytes_per_second)
+                            ),
+                            CYAN,
+                        );
+                        strip_metric(
+                            ui,
+                            "PG I/O",
+                            &format!(
+                                "{}/{}",
+                                format_bytes(metrics.pagein_bytes_per_second),
+                                format_bytes(metrics.pageout_bytes_per_second)
+                            ),
+                            BLUE,
+                        );
+                        strip_metric(ui, "SWAP", &format_bytes(metrics.swap_used_bytes), PURPLE);
+                        strip_metric(
+                            ui,
+                            "LAT R/W",
+                            &format!(
+                                "{}/{}",
+                                macstat::format::format_latency(metrics.disk_read_latency_ms),
+                                macstat::format::format_latency(metrics.disk_write_latency_ms)
+                            ),
+                            ORANGE,
+                        );
+                    });
+                });
+        });
+}
+
+fn strip_metric(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+    ui.label(
+        RichText::new(label)
+            .size(9.0)
+            .color(Color32::from_gray(135)),
+    );
+    ui.label(RichText::new(value).size(12.0).strong().color(color));
+    ui.separator();
+}
+
+fn memory_panel(ui: &mut egui::Ui, metrics: &DisplayMetrics, height: f32) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(23, 28, 37))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(38, 45, 58)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(6.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(height - 12.0);
+            ui.label(RichText::new("Memory").size(14.0).strong());
             ui.label(
-                RichText::new(label)
-                    .size(10.0)
-                    .color(Color32::from_gray(145)),
+                RichText::new("current")
+                    .size(9.0)
+                    .color(Color32::from_gray(135)),
             );
-            ui.label(RichText::new(value).size(20.0).strong().color(color));
-        });
-}
 
-fn detail_cards(ui: &mut egui::Ui, metrics: &DisplayMetrics) {
-    ui.columns(4, |columns| {
-        summary_card(
-            &mut columns[0],
-            "PAGE IN / OUT",
-            &format!(
-                "{} / {}",
-                format_bytes(metrics.pagein_bytes_per_second),
-                format_bytes(metrics.pageout_bytes_per_second)
-            ),
-            BLUE,
-        );
-        summary_card(
-            &mut columns[1],
-            "SWAP USED",
-            &format_bytes(metrics.swap_used_bytes),
-            PURPLE,
-        );
-        summary_card(
-            &mut columns[2],
-            "READ LATENCY",
-            &macstat::format::format_latency(metrics.disk_read_latency_ms),
-            GREEN,
-        );
-        summary_card(
-            &mut columns[3],
-            "WRITE LATENCY",
-            &macstat::format::format_latency(metrics.disk_write_latency_ms),
-            ORANGE,
-        );
-    });
-}
+            let free = metrics.free_bytes as f64;
+            let used = metrics.used_bytes as f64;
+            let total = (free + used).max(1.0);
+            let wired = (metrics.wired_bytes as f64).min(used);
+            let compressed = (metrics.compressed_bytes as f64).min((used - wired).max(0.0));
+            let other = (used - wired - compressed).max(0.0);
+            let segments = [
+                ("Used", other, BLUE),
+                ("Wired", wired, PURPLE),
+                ("Comp", compressed, ORANGE),
+                ("Free", free, GREEN),
+            ];
 
-fn memory_bar(ui: &mut egui::Ui, metrics: &DisplayMetrics) {
-    chart_frame(ui, "Memory composition", "Current physical memory", |ui| {
-        let free = metrics.free_bytes as f64;
-        let used = metrics.used_bytes as f64;
-        let total = (free + used).max(1.0);
-        let wired = (metrics.wired_bytes as f64).min(used);
-        let compressed = (metrics.compressed_bytes as f64).min((used - wired).max(0.0));
-        let other = (used - wired - compressed).max(0.0);
-        let segments = [
-            ("Other used", other, BLUE),
-            ("Wired", wired, PURPLE),
-            ("Compressed", compressed, ORANGE),
-            ("Free", free, GREEN),
-        ];
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
-        let mut left = rect.left();
-        for (_, bytes, color) in segments {
-            let width = rect.width() * (bytes / total) as f32;
-            let segment = egui::Rect::from_min_max(
-                egui::pos2(left, rect.top()),
-                egui::pos2((left + width).min(rect.right()), rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(segment, CornerRadius::same(3), color);
-            left += width;
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (name, bytes, color) in segments {
-                ui.colored_label(color, format!("{name} {}", format_bytes(bytes as u64)));
-                ui.add_space(8.0);
-            }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                let bar_height = (height - 78.0).max(220.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, bar_height), Sense::hover());
+                let mut bottom = rect.bottom();
+                for (_, bytes, color) in segments {
+                    let segment_height = rect.height() * (bytes / total) as f32;
+                    let segment = egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), (bottom - segment_height).max(rect.top())),
+                        egui::pos2(rect.right(), bottom),
+                    );
+                    ui.painter()
+                        .rect_filled(segment, CornerRadius::same(2), color);
+                    bottom -= segment_height;
+                }
+                ui.vertical(|ui| {
+                    for (name, bytes, color) in segments {
+                        ui.label(RichText::new(name).size(9.0).color(Color32::from_gray(135)));
+                        ui.label(
+                            RichText::new(format_bytes(bytes as u64))
+                                .size(12.0)
+                                .strong()
+                                .color(color),
+                        );
+                        ui.add_space(5.0);
+                    }
+                });
+            });
         });
-    });
 }
 
 fn load_chart(ui: &mut egui::Ui, app: &MonitorApp) {
     chart_frame(ui, "Load average", "1m, 5m and 15m", |ui| {
         Plot::new("load_history")
-            .height(220.0)
+            .height(CHART_HEIGHT)
             .include_x(-HISTORY_SECONDS)
             .include_x(0.0)
             .include_y(0.0)
             .allow_drag(false)
             .allow_zoom(false)
-            .legend(Legend::default())
+            .legend(Legend::default().position(Corner::LeftTop))
             .show(ui, |plot| {
                 plot.line(Line::new("1m", app.chart_points(|m| m.load_average[0])).color(BLUE));
                 plot.line(Line::new("5m", app.chart_points(|m| m.load_average[1])).color(PURPLE));
@@ -482,13 +492,13 @@ fn load_chart(ui: &mut egui::Ui, app: &MonitorApp) {
 fn network_chart(ui: &mut egui::Ui, app: &MonitorApp) {
     chart_frame(ui, "Network throughput", "MiB/s · receive and send", |ui| {
         Plot::new("network_history")
-            .height(220.0)
+            .height(CHART_HEIGHT)
             .include_x(-HISTORY_SECONDS)
             .include_x(0.0)
             .include_y(0.0)
             .allow_drag(false)
             .allow_zoom(false)
-            .legend(Legend::default())
+            .legend(Legend::default().position(Corner::LeftTop))
             .show(ui, |plot| {
                 plot.line(
                     Line::new(
@@ -524,13 +534,13 @@ fn disk_chart(ui: &mut egui::Ui, buckets: &[Bucket]) {
                 .map(|bucket| Bar::new(bucket.x + 1.1, bucket.disk_write_mib))
                 .collect();
             Plot::new("disk_history")
-                .height(220.0)
+                .height(CHART_HEIGHT)
                 .include_x(-HISTORY_SECONDS)
                 .include_x(0.0)
                 .include_y(0.0)
                 .allow_drag(false)
                 .allow_zoom(false)
-                .legend(Legend::default())
+                .legend(Legend::default().position(Corner::LeftTop))
                 .show(ui, |plot| {
                     plot.bar_chart(BarChart::new("Read", reads).width(2.0).color(BLUE));
                     plot.bar_chart(BarChart::new("Write", writes).width(2.0).color(ORANGE));
@@ -554,13 +564,13 @@ fn activity_chart(ui: &mut egui::Ui, buckets: &[Bucket]) {
                 .map(|bucket| Bar::new(bucket.x + 1.1, bucket.blocked))
                 .collect();
             Plot::new("thread_history")
-                .height(220.0)
+                .height(CHART_HEIGHT)
                 .include_x(-HISTORY_SECONDS)
                 .include_x(0.0)
                 .include_y(0.0)
                 .allow_drag(false)
                 .allow_zoom(false)
-                .legend(Legend::default())
+                .legend(Legend::default().position(Corner::LeftTop))
                 .show(ui, |plot| {
                     plot.bar_chart(BarChart::new("Runnable", runnable).width(2.0).color(GREEN));
                     plot.bar_chart(BarChart::new("Blocked", blocked).width(2.0).color(RED));
@@ -578,16 +588,19 @@ fn chart_frame(
     egui::Frame::new()
         .fill(Color32::from_rgb(23, 28, 37))
         .stroke(Stroke::new(1.0, Color32::from_rgb(38, 45, 58)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(12.0)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(6.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(16.0).strong());
-            ui.label(
-                RichText::new(subtitle)
-                    .size(11.0)
-                    .color(Color32::from_gray(145)),
-            );
+            ui.set_min_height(CHART_PANEL_HEIGHT - 12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(14.0).strong());
+                ui.label(
+                    RichText::new(subtitle)
+                        .size(9.0)
+                        .color(Color32::from_gray(135)),
+                );
+            });
             contents(ui);
         });
 }
@@ -596,8 +609,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("macstat")
-            .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([760.0, 620.0]),
+            .with_inner_size([913.0, 500.0])
+            .with_min_inner_size([600.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -709,8 +722,9 @@ mod tests {
 
     #[test]
     fn sampling_options_are_supported_and_default_to_three_seconds() {
-        assert_eq!(SAMPLE_INTERVAL_OPTIONS, [1, 3, 5]);
+        assert_eq!(SAMPLE_INTERVAL_OPTIONS, [1, 3, 5, 30, 60]);
         assert!(SAMPLE_INTERVAL_OPTIONS.contains(&DEFAULT_SAMPLE_INTERVAL_SECONDS));
         assert_eq!(DEFAULT_SAMPLE_INTERVAL_SECONDS, 3);
+        assert_eq!(CHART_HEIGHT, 154.0);
     }
 }
